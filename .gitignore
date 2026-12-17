@@ -1,0 +1,12 @@
+.idea/
+.vscode/
+.codegraph/
+.DS_Store
+/cache/
+/artifacts/
+/coverage.out
+/coverage.html
+/.cov
+*.test
+/*.log
+*.prof
