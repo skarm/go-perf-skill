@@ -1,6 +1,8 @@
 # go-perf-skill
 
-**go-performance** is an Agent Skill for diagnosing Go performance problems, comparing benchmarks and checking regressions. It covers CPU, memory, GC, concurrency, I/O and application-level load testing. The instructions and all 18 references are in English. The skill responds in the language of your request.
+**go-performance** is an Agent Skill for diagnosing Go performance problems, comparing benchmarks and checking regressions. It covers CPU, memory, GC, concurrency, I/O and application-level load testing. The instructions and all 19 references are in English. The skill responds in the language of your request.
+
+For a [project-wide audit](go-performance/references/project-audit.md), track which packages were measured and separate isolated benchmarks, concurrent runs and end-to-end traffic.
 
 ## Install
 

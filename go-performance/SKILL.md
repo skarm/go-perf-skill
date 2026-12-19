@@ -1,6 +1,6 @@
 ---
 name: go-performance
-description: Diagnose Go (Golang) performance problems and verify optimizations. Use for latency or throughput regressions, CPU hotspots, RSS growth, GC pressure, allocation budgets, zero-alloc checks, goroutine leaks, contention, slow database or network calls, pprof and execution trace analysis, continuous profiling, PGO, algorithm scaling, and benchmark or load-test comparisons locally and in CI.
+description: Diagnose Go (Golang) performance problems and verify optimizations. Use for project-wide audits, per-package and combined workloads, latency or throughput regressions, CPU hotspots, RSS growth, GC pressure, allocation budgets, zero-alloc checks, goroutine leaks, contention, slow database or network calls, pprof and execution trace analysis, continuous profiling, PGO, algorithm scaling, and benchmark or load-test comparisons locally and in CI.
 ---
 
 # Go performance
@@ -10,6 +10,8 @@ Respond in the user's language. Resolve Markdown links relative to the file cont
 ## Establish the baseline
 
 For reviews and profile interpretation, report findings without editing code. For optimization requests, verify justified changes with fresh measurements. For designs with a tight budget, prototype the critical decision at realistic scale. Stay within the authorized workload and environment. Check artifacts for sensitive information before sharing.
+
+For a whole project, individual packages across modules or combined workloads, start with the [project audit](references/project-audit.md). Establish scope before focusing on a hotspot. For public libraries, test plausible usage patterns even when the repository has no callers. Keep the shared GOMODCACHE and GOCACHE unless the experiment requires isolation.
 
 1. Define useful work, a target and a guardrail. For example, reduce p99 at a given request rate and error budget while bounding memory. If no threshold exists, report the baseline and measured difference. Keep the simpler solution when the goal is already met.
 2. Locate the critical path using metrics, logs and distributed traces. Compare slow and typical requests. Record revision, local changes, Go version, architecture, CPU and memory limits, GOMAXPROCS, GC settings, input distribution, arrival rate, concurrency and cache state. Save measurements before editing.
@@ -25,7 +27,7 @@ For reviews and profile interpretation, report findings without editing code. Fo
 
 ## Verify a change
 
-1. Define the [behavioral contract](references/correctness.md). Use a representative existing benchmark or adapt a [worked example](references/benchmark-examples.md). Keep useful work identical across variants.
+1. Define the [behavioral contract](references/correctness.md). [Validate the benchmark](references/benchmarking.md#validate-the-scenario) before collecting baseline data. For new benchmarks adapt a [worked example](references/benchmark-examples.md). Keep useful work identical across variants.
 2. Follow the [comparison protocol](references/benchmarking.md) for builds, `scripts/compare-benchmarks.sh` or manual measurement. Change one factor. Test affected packages and callers. Exercise concurrent paths separately with `-race`. Compare several candidates against a shared baseline and confirm the finalist independently.
 3. Check throughput at saturation and [application impact under load](references/load-testing.md) on an approved system. Limit microbenchmark claims to the tested operation. For automation or historical investigation use [CI checks and Git bisect](references/ci-regressions.md). Preserve unrelated edits. Discard experimental complexity without demonstrated benefit and respect agreed complexity limits.
 

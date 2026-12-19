@@ -1,5 +1,15 @@
 # Benchmarks and profiles
 
+## Validate the scenario
+
+Before a long run, exercise each new or existing benchmark with one iteration and then several. Check three things.
+
+- **Execution path.** Trace representative nonempty input through validation to the intended operation. Separate hits from misses and first reads from repeated reads. Check that later iterations still have data to read, inserts do not turn into duplicates and sweeps still find eligible files.
+- **Expected result.** Derive expectations independently. Check SQL keys and values, HTTP status and body, read and write errors, and which files survive cleanup. A nil error, length or sink alone can hide a skipped operation. If two paths return the same value, verify dependency calls in a separate test. When uncertain, temporarily bypass the operation in a scratch copy and confirm that the check fails.
+- **Measurement cost.** Run expensive assertions outside the timer or in tests on the same fixtures. Keep results observable and detect failures on every iteration. Checking the final value only covers the last iteration. For varying outputs, verify the sequence separately and guard against early returns during measurement.
+
+If inputs, assertions, execution paths or timer boundaries change, retire earlier results for the affected cases. Rebuild both implementations with the same corrected harness and rerun affected series, including combined runs. If the original implementation is unavailable, report only the new baseline. A smoke run verifies execution. Use repeated controlled measurements for performance claims.
+
 ## Controlled comparison
 
 Freeze the contract, inputs and benchmark code before changing the implementation. For a profile review, collect only the necessary evidence. For comparisons use representative data, exclude incidental setup and verify results. Run the blocks in one shell from the module, substituting one package and the exact benchmark. Stop on errors. Use a temporary directory that allows execution. Keep shared Go caches. If a tool is unavailable, check the selected toolchain, Go sources and build-cache access.
