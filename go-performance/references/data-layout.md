@@ -46,21 +46,17 @@ func BenchmarkLayout(b *testing.B) {
 			}
 			want := float64(size) * float64(size-1) / 2
 			b.Run("AoS", func(b *testing.B) {
-				var got float64
 				for b.Loop() {
-					got = sumPoints(a)
-				}
-				if got != want {
-					b.Fatal(got)
+					if got := sumPoints(a); got != want {
+						b.Fatal(got)
+					}
 				}
 			})
 			b.Run("SoA", func(b *testing.B) {
-				var got float64
 				for b.Loop() {
-					got = sumColumn(c.X)
-				}
-				if got != want {
-					b.Fatal(got)
+					if got := sumColumn(c.X); got != want {
+						b.Fatal(got)
+					}
 				}
 			})
 		})

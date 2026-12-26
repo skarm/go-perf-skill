@@ -10,11 +10,13 @@ unset CDPATH timed_input optional_command invalid_command
 usage() {
  cat <<'HELP'
 compare-benchmarks.sh BEFORE.test AFTER.test --bench REGEXP [options]
- --count 10 --benchtime 1s --cpu 1,2 --reverse
+ --count 10 --benchtime 1s --reverse
+ --cpu N (one positive integer, run each CPU setting separately)
  --cwd DIR or --before-cwd DIR --after-cwd DIR
  --timeout 120s --total-timeout 30m --out NEW_DIR
  --expect NAME (repeatable) --strict (exact names)
  --require-metric UNIT (repeatable, replaces default ns/op)
+ --same-work UNIT (repeatable, positive fixed work per case, e.g. rows/op)
  --arg=-key=value --input RELATIVE_FILE --allow-build KEY (repeatable)
  --policy RULES.json --benchstat
  Completed comparisons include manifest.json (formatVersion 1).
@@ -25,7 +27,7 @@ HELP
 die(){ printf '%s\n' "$*" >&2; exit 2; }
 count=10; benchtime=1s; limit=120s; total=30m; common=.; left=; right=; out=
 bench=; cpu=; policy=; reverse=0; strict=0; stat=0
-bins=(); expect=(); metrics=(); inputs=(); allow=(); args=()
+bins=(); expect=(); metrics=(); inputs=(); allow=(); args=(); same_work=()
 while (($#)); do
  opt=$1; shift
  case "$opt" in
@@ -40,12 +42,17 @@ while (($#)); do
  esac
  [[ -n $val && $val != *[[:cntrl:]]* ]] || die "invalid value: $opt"
  case $opt in
- --bench) bench=$val;; --count) count=$val;; --cpu) cpu=$val;;
+ --bench) bench=$val;; --count) count=$val;;
+ --cpu)
+  [[ -z $cpu && $val =~ ^[1-9][0-9]*$ ]] ||
+   die "use one --cpu value (positive integer without leading zeros) per invocation to avoid mislabeled b.Loop results"
+  cpu=$val;;
  --benchtime) benchtime=$val;; --timeout) limit=$val;; --total-timeout) total=$val;;
  --cwd) common=$val;; --before-cwd) left=$val;; --after-cwd) right=$val;;
  --policy) policy=$val;; --out) out=$val;;
  --expect) [[ $val == Benchmark* && $val != *[[:space:]]* ]] || die "expected a full benchmark name"; expect+=("$val");;
  --require-metric) [[ $val != *[[:space:]]* ]] || die "invalid metric unit"; metrics+=("$val");;
+ --same-work) [[ $val != *[[:space:]]* ]] || die "invalid work unit"; same_work+=("$val");;
  --input) [[ $val != /* && /$val/ != */../* ]] || die "expected a local file"; for input in "${inputs[@]}";do [[ $input != "$val" ]] || die "duplicate input";done
   inputs+=("$val");;
  --allow-build) [[ $val != GOOS && $val != GOARCH && $val != Path ]] || die "immutable platform or path"; allow+=("$val");;
@@ -70,10 +77,6 @@ seconds(){
 }
 per=$(seconds "$limit") || die "invalid timeout"
 budget=$(seconds "$total") || die "invalid total timeout"
-if [[ -n $cpu ]];then
- [[ $cpu =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || die "invalid --cpu"
- printf '%s\n' "$cpu" | awk -F, '{for(i=1;i<=NF;i++)if(seen[$i]++)exit 1}' || die "duplicate CPU count"
-fi
 fixed=
 if [[ $benchtime == *x ]];then
  [[ $benchtime =~ ^[+]?0*([1-9][0-9]*)x$ ]] || die "invalid iteration count"
@@ -267,6 +270,7 @@ flags=("-test.run=^$" "-test.bench=$bench" -test.benchmem -test.count=1 "-test.b
 flags+=("${args[@]}")
 for m in "${metrics[@]}";do printf 'metric\t%s\n' "$m";done > "$work/checks"
 for m in "${expect[@]}";do printf 'expect\t%s\n' "$m";done >> "$work/checks"
+for m in "${same_work[@]}";do printf 'work\t%s\n' "$m";done >> "$work/checks"
 for m in "${allow[@]}";do printf '%s\n' "$m";done > "$work/allow"
 if command -v sha256sum >/dev/null;then hash=(sha256sum);else hash=(shasum -a 256);fi
 digest(){
@@ -584,6 +588,7 @@ order=(0 1)
   printf '}}'
  done
  printf ',"order":%s,"flags":%s,"count":%s,"perRun":"%s","total":"%s"' "$(array_json "${names[order[0]]}" "${names[order[1]]}")" "$(array_json "${flags[@]}")" "$count" "$limit" "$total"
+ printf ',"sameWork":%s' "$(array_json "${same_work[@]}")"
  printf ',"expect":%s,"metrics":%s,"allowed":%s,"strict":%s,"benchstat":%s}\n' "$(array_json "${expect[@]}")" "$(array_json "${metrics[@]}")" "$(array_json "${allow[@]}")" "$([[ $strict == 1 ]] && echo true || echo false)" "$([[ $stat == 1 ]] && echo true || echo false)"
 } > "$out/environment.json"
 digest "$out/environment.json" >"$work/environment.sha"
@@ -591,19 +596,33 @@ for k in inputs settings;do
  cmp -s "$work/0.$k" "$work/1.$k" || finish INVALID 2 "different $k; see environment.json"
 done
 if cmp -s "$work/0.sha" "$work/1.sha";then echo 'Note: identical binaries (A/A control)' >&2;fi
+# Use the first recorded stdout as the reference. Its hash is verified at publication.
+first_log=/dev/null
 # Convert a Go test stream to canonical headers and one record per name/unit.
 parse_run(){
  invalid_command=1 timed "$cd_start" "$work/rows.raw" "$work/parse.err" awk -v fixed="$fixed" -v OFS='\t' -v strict="$strict" "$decimal"'
  function fail(msg){print msg > "/dev/stderr"; failed=1;exit 2}
  FILENAME==ARGV[1]{
   split($0,fields,"\t")
-  if(fields[1]=="metric")required[fields[2]]=1;else expected[fields[2]]=1;next
+  if(fields[1]=="expect")expected[fields[2]]=1;else required[fields[2]]=1
+  if(fields[1]=="work")same[fields[2]]=1
+  next
+ }
+ FILENAME==ARGV[2]{
+  if(/^Benchmark/)for(i=3;i<=NF;i+=2)if($(i+1) in same)first[$1,$(i+1)]=$i
+  next
+ }
+ FILENAME==ARGV[3]{
+  if(/testing: Benchmark[^[:space:]]* left GOMAXPROCS set to [0-9]+$/)fail("benchmark changed GOMAXPROCS; see stderr")
+  next
  }
  /^PASS$/ {if(passed)fail("duplicate PASS");passed=1;next}
  /^FAIL$|^--- FAIL:/ {fail("test failed")}
- /^[a-z][^[:space:]]*: /{
+ /^(goos|goarch|pkg|cpu):/ && !/^(goos|goarch|pkg|cpu): /{fail("malformed benchmark header: " $0)}
+ /^[a-z][^[:space:]]*:([[:space:]]|$)/{
   if($0~/[[:cntrl:]]/)fail("control character in header")
   key=$1;val=substr($0,length(key)+2)
+  if(val!~/[^[:space:]]/)fail("empty benchmark header: " key)
   if(key in header && header[key]!=val)fail("header changed")
   header[key]=val;next
  }
@@ -620,10 +639,18 @@ parse_run(){
     if(n!~/^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?$/ || !supported(n))fail("invalid value: " n)
     if(n+0<0 && (unit=="ns/op"||unit=="B/op"||unit=="allocs/op"||unit=="MB/s"))fail("negative standard metric: " unit)
     if(($1,unit) in metric)fail("duplicate unit: " unit)
+    if(unit in same){
+      if(n+0<=0)fail("nonpositive work: " $1 " " unit " " n)
+      if(ARGV[2]!="/dev/null"){
+        if(!(($1,unit) in first))fail("missing reference work: " $1 " " unit)
+        prior=first[$1,unit]
+        if(exceeds(n,prior,0)||exceeds(prior,n,0))fail("work changed: " $1 " " unit " " prior " -> " n)
+      }
+    }
     metric[$1,unit]=1
     print "V",$1,unit,n,$2
   }
-  for(u in required)if(!(($1,u) in metric))fail("missing metric: " u)
+  for(u in required)if(!(($1,u) in metric))fail("missing metric: " u " in " $1)
  }
  END{
   if(failed)exit 2
@@ -633,7 +660,7 @@ parse_run(){
   for(k in header)print "H",k,header[k]
  }
  function lengthSeen(  x){for(x in seen)return 1;return 0}
- ' "$work/checks" "$1"
+ ' "$work/checks" "$first_log" "$2" "$1"
  checked_sort "$work/rows.raw" "$work/rows"
 }
 for ((round=1;round<=count;round++));do
@@ -649,9 +676,12 @@ for ((round=1;round<=count;round++));do
   check_policy
   timed "$out" "$work/loghash" "$work/loghash.err" "${hash[@]}" "$prefix.log" "$prefix.stderr"
   cat "$work/loghash" >>"$work/logs"
-  parse_run "$out/$prefix.log"
+  parse_run "$out/$prefix.log" "$out/$prefix.stderr"
   cut -f1-3 "$work/rows" > "$work/schema"
-  if [[ ! -e $work/base ]];then cp "$work/schema" "$work/base";fi
+  if [[ ! -e $work/base ]];then
+   cp "$work/schema" "$work/base"
+   if ((${#same_work[@]}));then first_log="$out/$prefix.log";fi
+  fi
   cmp -s "$work/base" "$work/schema" || finish INVALID 2 "changed header, cases or metrics: $prefix"
   timed "$cd_start" "$work/part" "$work/values.err" awk -F '\t' -v side="$i" '$1=="V"{print $2,$3,side,$4}' OFS='\t' "$work/rows"
   cat "$work/part" >> "$work/values"
@@ -774,7 +804,8 @@ BENCH_COMPARE_WORK="$work" invalid_command=1 timed "$cd_start" "$work/summary.js
   print "" > report
  }
  BEGIN{printf "[";ranges=ENVIRON["BENCH_COMPARE_WORK"] "/ranges";report=ENVIRON["BENCH_COMPARE_WORK"] "/report"}
- name!=$1||unit!=$2{emit();name=$1;unit=$2;cnt[0]=cnt[1]=0}
+ # A metric unit is a string even when awk recognizes it as a number.
+ name!=$1||("x" unit)!=("x" $2){emit();name=$1;unit=$2;cnt[0]=cnt[1]=0}
  {side=$3+0;cnt[side]++;v[side,cnt[side]]=$4}
  END{if(failed)exit 2;emit();print "]"}
 ' pairs="$count" "$work/sorted"

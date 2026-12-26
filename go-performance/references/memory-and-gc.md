@@ -4,7 +4,7 @@
 
 Reduce allocations when they affect the goal. Reserve zero-allocation contracts for justified paths. Compare equal traffic windows and recovery, or equivalent batch phases and sizes. Record Go version, actual GC settings, process and container limits and completed work.
 
-- Investigate loop temporaries, string and byte conversions, interface boxing and slice growth. Set pkg and a temporary out directory. Run `go build -gcflags='-m -m' "$pkg"` or `go test -c -gcflags='-m -m' -o "$out/escape.test" "$pkg"` for benchmark code. Match build flags, tags and PGO. Inspect closure captures, returned local pointers, long-lived references and interface calls in their inlining context. Verify actual allocations.
+- Investigate loop temporaries, string and byte conversions, interface boxing and slice growth. Set pkg to one package and out to a temporary directory. Run `go build -gcflags='-m -m' -o "$out/escape" "$pkg"` or `go test -c -gcflags='-m -m' -o "$out/escape.test" "$pkg"` for benchmark code. Match build flags, tags and PGO. Inspect closure captures, returned local pointers, long-lived references and interface calls in their inlining context. Verify actual allocations.
 - For known n compare `make([]T, 0, n)` for append with `make([]T, n)` for indexing. The latter already has length n. When reusing buffers check aliases and oversized backing storage. Compare B/op and allocs/op alongside live memory and latency.
 
 ## Distinguish four conditions
@@ -15,6 +15,19 @@ Reduce allocations when they affect the goal. Reserve zero-allocation contracts 
 4. **RSS growth with stable live heap.** Check stacks, free pages, runtime memory and OS accounting. Go's memory-limit accounting approximates `/memory/classes/total:bytes` minus `/memory/classes/heap/released:bytes`. RSS has different coverage. Check cgo, separate mmap regions, other processes and file cache within the cgroup. One snapshot cannot establish a leak.
 
 Discover available names and types with runtime/metrics.All. Compare cumulative counters by deltas within one process lifetime and gauges by level. Divide the delta of `/cpu/classes/gc/total:cpu-seconds` by a positive delta of `/cpu/classes/total:cpu-seconds` to estimate GC share of runtime capacity. The denominator includes idle capacity. Report actual process CPU separately.
+
+## Compare heap snapshots
+
+Use two binary heap profiles from the same process, with identical sampling settings and completed GC cycles between captures. Check the original profiles before subtraction. An endpoint or backend that already reports interval deltas needs no further subtraction.
+
+```sh
+go tool pprof -top -sample_index=alloc_space -base start.pb.gz end.pb.gz
+go tool pprof -top -sample_index=inuse_space -base start.pb.gz end.pb.gz
+```
+
+The first estimates bytes allocated during the interval. The second estimates the signed change in live bytes by allocation site. Read signed values directly. A large positive allocation delta can coexist with a shrinking live set. Cross-check runtime counters and GC timing.
+
+To test retention, repeat the same burst with a fixed set of keys. Compare live bytes after queues drain and GC completes each time. If the floor keeps rising, track entry counts and object lifetimes. In a controlled run bound or release the suspected owner's references and check whether growth stops without losing work.
 
 ## Isolate tuning experiments
 

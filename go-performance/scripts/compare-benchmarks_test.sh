@@ -73,7 +73,7 @@ fi
 if [[ $MODE == damage && $side == b ]];then echo broken >>damage/.data/values;fi
 if [[ $MODE == flags ]];then
 
- [[ "$*" == *"-test.cpu=1,2"* && "$*" == *"-fixture=data file"* && -f 'data file' ]] || exit 9
+ [[ " $* " == *" -test.cpu=1 "* && "$*" == *"-fixture=data file"* && -f 'data file' ]] || exit 9
 fi
 if [[ $MODE == change ]];then echo changed > 'data file';fi
 if [[ $MODE == replace ]];then cp "$0" "$0.next";echo '#changed' >>"$0.next";mv "$0.next" "$0";fi
@@ -96,9 +96,29 @@ if [[ $MODE == emptyHeader ]];then pkg='  ';fi
 if [[ $MODE == tabHeader ]];then cpu=$(printf 'x\ty');fi
 if [[ $MODE == unicode ]];then name=BenchmarkA/тест;fi
 printf 'pkg: %s\ngoos: %s\ngoarch: %s\ncpu: %s\n' "$pkg" "$os" "$arch" "$cpu"
+if [[ $side == b ]];then
+ case $MODE in
+  clearPkg) echo 'pkg:';;
+  brokenArch) printf 'goarch:\tarm64\n';;
+  procsDrift) echo "testing: $name left GOMAXPROCS set to 2" >&2;;
+  procsNoNewline) echo "warming up...testing: $name left GOMAXPROCS set to 2" >&2;;
+ esac
+fi
 printf '%s\t' "$name"
 echo "Benchmark stage initialized" >&2
 case "$MODE" in
+ work*)
+  rows=10
+  case $MODE in
+   workEqual) if [[ $side == b ]];then rows=1e1;fi;;
+   workLess) if [[ $side == b ]];then rows=9;fi;;
+   workDrift) if [[ $(grep -c "^$side$" "$TRACE") == 2 ]];then rows=11;fi;;
+   workEmpty) rows=0;;
+   workLost) if [[ $side == a ]];then : >"$ROOT/workLost/after-001.log";fi;;
+   workPrecise) rows=9007199254740992;if [[ $side == b ]];then rows=9007199254740993;fi;;
+  esac
+  echo "100 $v ns/op $rows rows/op 8 keys/op"
+  echo "BenchmarkOther 100 $v ns/op 5 rows/op 3 keys/op";;
  alloc*)
   a=0
   case $MODE in
@@ -109,7 +129,8 @@ case "$MODE" in
   echo "100 $v ns/op $a allocs/op 0 B/op";;
  neg*) echo "100 1 ns/op -1 ${MODE#neg}";;
  custom) echo "100 10 ns/op -1 net/op";;
- hidden) echo "100 0 B/op";;
+ numericUnits) echo "100 10 ns/op 9 1 11 1.0";;
+ hidden) echo "100 1 B/op";;
  bad) echo 'not a row';;
  nan) echo '100 NaN ns/op';;
  dupunit) echo '100 1 ns/op 2 ns/op';;
@@ -187,6 +208,20 @@ for opt in run bench benchmem count benchtime cpu timeout;do
 done
 invalid_arg badExpect --strict --expect 'BenchmarkA extra'
 invalid_arg badMetric --require-metric 'ns/op missed'
+invalid_arg badWork --same-work 'rows/op missed'
+MODE=workEqual
+check 0 INCONCLUSIVE fixedWork --same-work rows/op --same-work keys/op
+grep -Fq '"sameWork":["rows/op","keys/op"]' fixedWork/environment.json
+check 2 INVALID missingWork --same-work calls/op
+for MODE in workLess workDrift workPrecise workEmpty;do
+ check 2 INVALID "$MODE" --reverse --same-work keys/op --same-work rows/op
+ grep -q 'work.*BenchmarkA rows/op' "$MODE/.data/parse.err"
+done
+MODE=workLost;check 2 INVALID workLost --reverse --same-work rows/op
+grep -q 'missing reference work' workLost/.data/parse.err
+MODE=hidden;check 2 INVALID workNeedsTime --same-work B/op
+grep -q "missing metric: ns/op" workNeedsTime/.data/parse.err
+MODE=normal
 invalid_arg swallowed --allow-build --strict --expect BenchmarkA
 invalid_arg dupInput --input data --input data
 invalid_arg badTime --timeout '10\163'
@@ -210,8 +245,22 @@ check 2 INVALID paddedN --benchtime 0101x
 check 2 INVALID signedN --benchtime +101x
 check 0 INCONCLUSIVE sameN --benchtime +0100x
 for MODE in emptyHeader tabHeader nullBuild;do check 2 INVALID "$MODE";done
+limits 5
+for MODE in clearPkg brokenArch procsDrift procsNoNewline;do check 2 INVALID "$MODE" --cpu 1 --policy rules;done
+grep -q 'changed GOMAXPROCS' procsDrift/.data/parse.err
+MODE=numericUnits
+echo '[{"Case":"BenchmarkA","Unit":"1","MaxValue":9,"MinSamples":2},{"Case":"BenchmarkA","Unit":"1.0","MaxValue":9,"MinSamples":2}]' >rules
+check 3 REGRESSION numericUnits --policy rules
+grep -q '"Unit":"1".*"Status":"PASS"' numericUnits/policy-results.json
+grep -q '"Unit":"1.0".*"Status":"REGRESSION"' numericUnits/policy-results.json
 invalid_arg cpuZero --cpu 0
 invalid_arg cpuRepeat --cpu 1,1
+invalid_arg cpuList --cpu 1,3
+invalid_arg cpuListPolicy --cpu=1,3 --policy rules
+invalid_arg cpuTwice --cpu 1 --cpu=3
+invalid_arg cpuLeadingZero --cpu 01
+grep -q 'one --cpu value' cpuListPolicy.err
+[[ ! -e cpuListPolicy ]]
 MODE=normal;check 2 INVALID wrongIterations --benchtime 500x
 for MODE in corruptEnv corruptN joint twoPass;do check 2 INVALID "$MODE";done
 MODE=normal
@@ -356,7 +405,7 @@ MODE=emptyStat;check 2 INVALID emptyStat --benchstat
 MODE=normal;check 0 INCONCLUSIVE withStat --benchstat
 grep -q report withStat/benchstat.txt
 MODE=flags
-check 0 INCONCLUSIVE valid --reverse --cpu 1,2 --expect BenchmarkA --strict \
+check 0 INCONCLUSIVE valid --reverse --cpu=1 --expect BenchmarkA --strict \
  --before-cwd 'old tree' --after-cwd 'new tree' --input 'data file' --arg='-fixture=data file'
 [[ $(tr -d '\n' < "$TRACE") == baba ]]
 grep -q 'Benchmark stage' valid/before-001.stderr
@@ -455,5 +504,11 @@ GO
  grep -q '"Reason":"absolute_limit"' realAB/policy-results.json
  grep -q '"status":"REGRESSION"' realAB/manifest.json
  echo "ok distinct Go binaries"
+ rc=0
+ "$BASH" "$runner" 1.test 2.test --cwd pair --cpu 1 --bench '^BenchmarkItems$' --count 2 --benchtime 100x \
+   --same-work items/op --policy ab.json --out unequal || rc=$?
+ [[ $rc == 2 && -f unequal/FAILED && ! -f unequal/COMPLETE && ! -e unequal/policy-results.json ]]
+ grep -q 'work changed: BenchmarkItems items/op' unequal/.data/parse.err
+ echo "ok unequal Go workloads rejected before policy"
 fi
 echo "Passed $n fixture scenarios on $(uname -s) / Bash $BASH_VERSION"

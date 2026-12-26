@@ -25,8 +25,12 @@ Events are registered on completion. A wait beginning five seconds before the fi
 
 ## Check denominators
 
-Divide sampled CPU time by completions on the same instances and interval. Never use global traffic for a partial fleet. Match profile weights and units across sampling periods. Raw counts without known periods cannot establish CPU time. Check dropped data, missing replicas and selection bias. Account for background work. Compare route classes separately and weight both windows by a common traffic mix. Avoid attributing a process average to a single endpoint without evidence. Match Go version, PGO and resource limits. After mass cancellation report cost per success, unfinished work and recovery separately.
+Divide sampled CPU time by completions on the same instances and interval. Never use global traffic for a partial fleet. Match profile weights and units across sampling periods. Raw counts without known periods cannot establish CPU time. Check dropped data, missing replicas and selection bias. Account for background work.
+
+For example, a branch uses 20 CPU seconds over 10,000 completions, then 12 seconds over 4,000. Its cost rises from 2 to 3 CPU ms per completion. Verify that comparable work reached it. Look for changes in calls per request, traffic mix and retries before attributing the increase to slower code.
+
+Compare route classes separately and weight both windows by a common traffic mix when averaging costs. Use raw observations or compatible histograms for percentiles. Avoid attributing process averages to a single endpoint. Match Go version, PGO and resource limits. After mass cancellation report cost per success, unfinished work and recovery separately.
 
 ## Historical validation
 
-Repeat a matched comparison on independent windows or with a [load experiment](load-testing.md). Schedule reviews according to deployment frequency and risk, for example monthly in active services or quarterly in stable ones. Recheck after workload changes and alerts.
+Repeat a matched comparison on independent windows or with a [load experiment](load-testing.md). If both revisions ran together, compare equivalent replicas in the same time window and check for routing bias. Verify that the suspected cost moves with the revision across rollouts.

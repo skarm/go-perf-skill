@@ -2,6 +2,8 @@
 
 Use existing CI. Change release gates only when asked.
 
+Start with [setup](#prepare-a-comparable-pair) and [job states](#job-states). See [change limits](#change-limits), [absolute limits](#absolute-maxvalue), [audit](#audit-the-verdict), [input format](#input-format), [saved series](#verify-the-saved-series) and [bisect](#git-bisect).
+
 ## Prepare a comparable pair
 
 For branch impact compare against the merge base. For merge impact compare the target branch with a trial merge. Record both full commit IDs. Preserve local changes in separate workspaces. If the candidate adds a benchmark, port the same test to the baseline independently of the implementation. Split series when operation semantics change. Missing results cannot count as zero.
@@ -11,6 +13,8 @@ Match toolchain, tags, PGO, dependencies, CPU model, quotas, GC, warmup and offe
 Use the [comparison protocol](benchmarking.md). Build a trusted baseline and candidate from recorded revisions with the same benchmark, compiler settings, fixtures and resource limits. Keep measurement jobs isolated from competing builds. Record host, CPU, runner, input hashes, warmup and workload. Use A/A to estimate noise. Select an effect size and direction per metric before collecting data. Throughput usually benefits from increases, time and allocation costs from decreases. Prefer absolute differences near zero.
 
 Run the [runner](../scripts/compare-benchmarks.sh) with --strict and repeated --expect for the full case list. Require the relevant units. Bound the job externally. Capture the code immediately, even under errexit, using `rc=0; bash "$compare" "$@" || rc=$?` in a wrapper receiving all arguments. Keep artifacts for failures. Confirm equal useful work before attributing a regression to code.
+
+For deterministic positive counts use [--same-work](benchmarking.md#verify-fixed-work) and check `environment.json` against the requested units. A limit on allocs/op alone can pass even if a candidate silently drops records. Verify completeness and values in tests too.
 
 ## Job states
 

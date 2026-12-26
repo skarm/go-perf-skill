@@ -1,5 +1,7 @@
 # Benchmarks and profiles
 
+Start with [scenario validation](#validate-the-scenario) and a [controlled comparison](#controlled-comparison). Jump to [diagnostic runs](#choose-one-diagnostic-per-run), [manual comparison](#manual-comparison), [runner options](#options-and-inputs), [fixed work](#verify-fixed-work), [interpreting results](#interpret-and-audit-results) or [multiple implementations](#multiple-implementations) as needed.
+
 ## Validate the scenario
 
 Before a long run, exercise each new or existing benchmark with one iteration and then several. Check three things.
@@ -14,15 +16,25 @@ If inputs, assertions, execution paths or timer boundaries change, retire earlie
 
 Freeze the contract, inputs and benchmark code before changing the implementation. For a profile review, collect only the necessary evidence. For comparisons use representative data, exclude incidental setup and verify results. Run the blocks in one shell from the module, substituting one package and the exact benchmark. Stop on errors. Use a temporary directory that allows execution. Keep shared Go caches. If a tool is unavailable, check the selected toolchain, Go sources and build-cache access.
 
-```sh
+Bound the whole job externally, including smoke runs. The Go 1.27.5 test harness stops its test alarm before running benchmarks. A fixed iteration count cannot interrupt a blocked call.
+
+```bash
+set -e
 pkg=./internal/parser
 bench='^BenchmarkParse$'
 out=$(mktemp -d) || exit 1
 go test -c -o "$out/before.test" "$pkg"
-go test -run '^$' -bench "$bench" -benchmem "$pkg"
+pkgdir=$(go list -f '{{.Dir}}' "$pkg")
+smoke_benchmark() {
+  for limit in 1x 100x; do
+    (cd "$pkgdir" && "$1" -test.run '^$' -test.bench "$bench" \
+      -test.benchmem -test.benchtime "$limit" -test.cpu 1)
+  done
+}
+smoke_benchmark "$out/before.test"
 ```
 
-Check for the expected Benchmark rows. PASS alone is insufficient. Go matches slash-separated name components separately. For example `^BenchmarkRecords$/^rows=256$/^every=20$` selects a single case. The CPU suffix belongs in --expect and policy Case exactly as printed, outside the -bench expression. Use distinct profile paths for each revision.
+Check for the expected Benchmark rows. PASS alone is insufficient. Go matches slash-separated name components separately. For example `^BenchmarkRecords$/^rows=256$/^every=20$` selects a single case. Use the same target CPU setting in both smoke runs and the comparison. One CPU here is illustrative. Copy the printed name including any CPU suffix into --expect and policy Case. Omit the suffix from the filter. Use distinct profile paths for each revision.
 
 Change one factor. Verify behavior against the baseline. Test affected packages, callers and integrations. For concurrent changes run `go test -race "$pkg"` and affected client tests with the same flag where supported. If the path only runs in a benchmark, run `go test -race -run '^$' -bench "$bench" -benchtime=100x "$pkg"` separately. Exclude these numbers from performance claims.
 
@@ -30,6 +42,7 @@ Build the candidate without profiling or race instrumentation.
 
 ```sh
 go test -c -o "$out/after.test" "$pkg"
+smoke_benchmark "$out/after.test"
 ```
 
 Set skill_dir to the absolute directory containing SKILL.md, using the loaded skill's actual path. If the script is unavailable skip this block and all script commands and follow the manual procedure below.
@@ -38,9 +51,10 @@ Set skill_dir to the absolute directory containing SKILL.md, using the loaded sk
 skill_dir='/absolute/path/to/go-performance'
 test -f "$skill_dir/SKILL.md" && test -r "$skill_dir/scripts/compare-benchmarks.sh" || exit 1
 compare="$skill_dir/scripts/compare-benchmarks.sh"
-pkgdir=$(go list -f '{{.Dir}}' "$pkg")
 bash "$compare" "$out/before.test" "$out/after.test" \
-  --cwd "$pkgdir" --bench "$bench" --out "$out/comparison"
+  --cwd "$pkgdir" --bench "$bench" --cpu 1 --strict --expect BenchmarkParse \
+  --require-metric ns/op --require-metric B/op --require-metric allocs/op \
+  --out "$out/comparison"
 ```
 
 The [Bash runner](../scripts/compare-benchmarks.sh) needs no separate build. Go builds project test binaries and reads metadata. The runner alternates processes with external timeouts and checks comparability. Check the exit code, status.json, COMPLETE and manifest.json against the [CI rules](ci-regressions.md). Independently verify benchmark semantics, useful work, external state and effective runtime settings. Metadata and hashes cover only selected properties.
@@ -50,7 +64,22 @@ The [Bash runner](../scripts/compare-benchmarks.sh) needs no separate build. Go 
 - State whether an operation processes one item, batch or request. Include preparation the real operation pays for. Use representative sizes, hit ratios, successes and failures. Reset mutable inputs. Split cases with b.Run and keep names stable.
 - On Go 1.24+ prefer the exact sequential loop `for b.Loop() { ... }`. It excludes setup and teardown and protects calls inside the loop from some compiler optimizations. Verify the result. On older versions loop over b.N after b.ResetTimer and keep the result observable. Hold loop style constant across versions.
 - b.ReportAllocs enables allocation reporting. b.SetBytes takes bytes per operation. Divide total events by completed operations before b.ReportMetric for per-operation counters. With b.Loop read b.N after the loop. Preserve the standard meaning of ns/op.
-- b.RunParallel divides total operations across workers using pb.Next(). Do not nest b.Loop or manipulate shared timers from workers. Avoid adding contended measurement counters. Try available GOMAXPROCS settings via `-cpu=1,2,4,8`. Parallel ns/op is elapsed time per aggregate operation, the inverse of throughput. Measure individual p95 and p99 separately.
+- b.RunParallel divides total operations across workers using pb.Next(). Do not nest b.Loop or manipulate shared timers from workers. Avoid adding contended measurement counters. Parallel ns/op is elapsed time per aggregate operation, the inverse of throughput. Measure individual p95 and p99 separately.
+
+## Verify parallelism
+
+For scaling, run one CPU setting per process and use a separate result directory for each. On Go 1.27.5 a `b.Loop` benchmark run with `-cpu=1,3` can execute the first measurement with GOMAXPROCS=3 under the one-CPU label, without a warning. A single value per invocation avoided this in a local reproduction. Check the actual toolchain and workload.
+
+Using the variables from the controlled comparison, collect a separate series for each setting. For strict checks and CI policies use the printed case name for that setting, such as `BenchmarkParse` for 1 and `BenchmarkParse-3` for 3.
+
+```sh
+for p in 1 3; do
+  bash "$compare" "$out/before.test" "$out/after.test" \
+    --cwd "$pkgdir" --bench "$bench" --cpu "$p" --out "$out/cpu-$p" || exit "$?"
+done
+```
+
+In a diagnostic copy, read `p := runtime.GOMAXPROCS(0)` immediately before the loop and call `b.ReportMetric(float64(p), "procs")` after it. Compare each value with the requested setting. This checks a single instant. Inspect runtime overrides and initialization separately, especially when constructing worker pools before the benchmark starts.
 
 ## Choose one diagnostic per run
 
@@ -90,7 +119,9 @@ Preserve order and timestamps. Look for drift, background builds, CPU frequency 
 
 ### Manual comparison
 
-From the corresponding package directories alternate the binaries under an external timeout, with identical `-test.run '^$' -test.bench "$bench" -test.benchmem` and explicit duration and CPU settings. Separate stdout and stderr. Check errors, metadata, names, units and sample counts. Never fill missing measurements with zeros. Mark incompatible historical runs separately.
+From the corresponding package directories alternate the binaries under an external timeout, with identical `-test.run '^$' -test.bench "$bench" -test.benchmem` and explicit duration and CPU settings. Separate stdout and stderr. Check errors, metadata, names, units, useful work and sample counts. Never fill missing measurements with zeros. Mark incompatible historical runs separately.
+
+For pasted results, first identify the operation, output, batch size and concurrency on both sides. For example, 12 µs for 100 records vs 8 µs for 80 works out to 120 vs 100 ns/record. Unchanged 1,600 B/op becomes 16 vs 20 B/record. These ratios describe different batches. If the same input should produce 100 records, investigate lost output first. Otherwise benchmark both sizes on both versions. Medians alone cannot establish variability.
 
 ## Bash runner
 
@@ -110,13 +141,20 @@ Run `bash "$skill_dir/scripts/compare-benchmarks_test.sh"` in the foreground. It
 
 ### Options and inputs
 
-- --out names a new directory under an existing parent. Otherwise find the temporary path on stderr. --count sets pairs. --reverse starts with the candidate. --cpu takes distinct positive integers separated by commas without spaces or leading zeros. Use --count for repetitions.
+- --out names a new directory under an existing parent. Otherwise find the temporary path on stderr. --count sets pairs. --reverse starts with the candidate. The optional --cpu accepts one positive integer without leading zeros. Lists and repeated --cpu flags exit with code 2 before benchmarks run. Use [separate invocations](#verify-parallelism) for scaling and --count for repetitions.
 - For fixed iterations use a positive integer followed by x. With --benchtime 100x each row must contain 100 iterations. A leading plus and zeros are ignored when checking counts. Timed runs can have different iteration counts.
 - Durations use h, m, s, ms, us or ns, for example 1m30s. The minimum accepted timeout is 1 ns. Resolution depends on sleep and scheduling. --timeout covers individual tool calls, including a binary and all its subcases, hashing, sorting, parsing, policy, summary, manifest and optional benchstat. --total-timeout covers the series after directory preparation. Shell operations and file I/O can delay signals. Apply an outer job limit including builds and contain processes that can escape the process group.
 - Use --before-cwd and --after-cwd for separate trees. Repeat --input testdata/file.json for distinct regular files relative to each working directory. Only named files are compared. Binary and input hashes are checked before and after each run and after the series. Hashing can warm filesystem caches. Control other inputs and side effects separately.
 - Repeat --arg=-dataset=large for custom flags. Reserve -test.* and --test.* for the runner. Pass values starting with two hyphens via equals, for example --arg=--dataset=large. A separate --arg --dataset=large is rejected. Avoid missing values, control characters and secrets. Use UTF-8. Custom TestMain output may need adaptation.
 - Copy complete case names from a trial run, including underscores and CPU suffixes when printed, for example --expect BenchmarkParse-8. Repeat --expect with --strict to reject extra cases. Otherwise both sides can silently omit the same case. Explicit --require-metric options replace the default ns/op. Repeat for ns/op, B/op and allocs/op as needed.
 - Package paths, platforms, headers, cases and units must match. Build checks compare Go versions, dependencies and settings except VCS fields. Allow only the intended difference using --allow-build GoVersion, --allow-build deps or a Build.Settings key such as --allow-build=-tags. Allowing deps relaxes comparison for the entire dependency set including replacements. Verify local replace targets, go.work, vendor, generated code, uncommitted changes and PGO contents independently. Matching paths can hide different contents.
+- Cleared or malformed platform and package headers and Go's warning about a benchmark leaving GOMAXPROCS changed invalidate the run. Check transient changes yourself, including changes restored before return.
+
+## Verify fixed work
+
+Use `--same-work rows/op` for a positive, deterministic measure of completed work per operation. Repeat for additional units. Unlike `--require-metric`, this keeps the default ns/op check. Each unit must appear in every case. The runner compares each printed value to the first observation of that case across both binaries and all repetitions, including in reverse order. A missing, nonpositive or different value yields INVALID (exit 2) before policy evaluation. Check `environment.json` for `sameWork` and `.data/parse.err` for the offending row on a parse failure.
+
+Report observed output, never a constant copied from the input size. Validate the actual values and side effects independently. Equal counts can conceal corruption and printed metrics can round. For intentionally empty cases or variable batches, verify the expected sequence in the harness and use [total useful work](#useful-work-and-measurement-overhead) instead. See the [runnable example](benchmark-examples.md#check-one-case-end-to-end).
 
 ## Interpret and audit results
 
@@ -178,4 +216,6 @@ Check A for drift across series. Investigate order-dependent results before repe
 ## Sources
 
 - [pkg.go.dev/testing](https://pkg.go.dev/testing)
+- [Go 1.27.5 benchmark execution](https://github.com/golang/go/blob/go1.27.5/src/testing/benchmark.go)
+- [Go 1.27.5 test alarm](https://github.com/golang/go/blob/go1.27.5/src/testing/testing.go)
 - [pkg.go.dev/golang.org/x/perf/cmd/benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat)

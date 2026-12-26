@@ -2,7 +2,15 @@
 
 **go-performance** is an Agent Skill for diagnosing Go performance problems, comparing benchmarks and checking regressions. It covers CPU, memory, GC, concurrency, I/O and application-level load testing. The instructions and all 19 references are in English. The skill responds in the language of your request.
 
-For a [project-wide audit](go-performance/references/project-audit.md), track which packages were measured and separate isolated benchmarks, concurrent runs and end-to-end traffic.
+## Example requests
+
+- **Review** — “Investigate the p99 regression after this Go upgrade. Separate confirmed causes from hypotheses. Leave the working tree unchanged.”
+- **Optimize** — “Remove allocations from AppendKey when the caller provides enough capacity. Preserve the output and prefix. Add a benchmark, test boundary cases and compare both versions.”
+- **[Audit](go-performance/references/project-audit.md)** — “Review all first-party modules. Report which packages ran directly, which ran through callers and which remain unmeasured. Rank changes by impact on the full import.”
+
+For fixed batches, report a measured count such as `rows/op` and pass `--same-work rows/op` to the [comparison script](go-performance/scripts/compare-benchmarks.sh). This rejects mismatched work even if both versions meet a memory budget. [Try the runnable example](go-performance/references/benchmark-examples.md#check-one-case-end-to-end). Test the values separately, since equal counts alone cannot prove correctness.
+
+For [CPU scaling](go-performance/references/benchmarking.md#verify-parallelism), replace `--cpu 1,3` with separate runs using `--cpu 1` and `--cpu 3`. Give each run its own output directory.
 
 ## Install
 
@@ -28,11 +36,13 @@ For chat, attach [SKILL.md](go-performance/SKILL.md), the relevant [references](
 
 Start a new session and ask the agent to use `go-performance` to explain what it needs to compare two Go benchmarks without running commands. Explicit invocations include `/go-performance` in Claude Code and `/skill:go-performance` in Kimi Code CLI.
 
-See the [benchmark examples](go-performance/references/benchmark-examples.md) for Go 1.24+ and the [comparison protocol](go-performance/references/benchmarking.md). From this repository's root, run the fixture checks without Go or the full suite with Go in the foreground.
+See the [benchmark examples](go-performance/references/benchmark-examples.md) and [comparison protocol](go-performance/references/benchmarking.md). From this repository's root, run the fixture checks without Go or the full runner suite with Go in the foreground.
 
 ```bash
 bash go-performance/scripts/compare-benchmarks_test.sh --fixtures-only
 bash go-performance/scripts/compare-benchmarks_test.sh
 ```
+
+With Go 1.24+, `bash tests/examples.sh` compiles the examples directly from Markdown, runs their tests and benchmarks, checks the documented A/A comparison and injects one wrong intermediate result to verify that the benchmark catches it. The [agent scenarios](tests/scenarios.md) check diagnostic decisions independently of the scripts.
 
 The comparison tool uses Bash 3.2+, standard system utilities and Go for benchmark binaries and build metadata. Benchstat, GoLand and continuous profiling are optional.
